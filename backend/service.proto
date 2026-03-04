@@ -1,0 +1,20 @@
+syntax = "proto3";
+
+package aqi;
+
+message PredictionRequest {
+  float latitude = 1;
+  float longitude = 2;
+}
+
+message PredictionResponse {
+  string location_name = 1;
+  float current_aqi = 2;
+  repeated float forecast = 3;
+  string reasoning = 4;
+  string status = 5;
+}
+
+service AQIPredictor {
+  rpc GetForecast(PredictionRequest) returns (PredictionResponse);
+}

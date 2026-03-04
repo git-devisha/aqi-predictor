@@ -1,59 +1,97 @@
 import pandas as pd
 import numpy as np
-import xgboost as xgb
-from sklearn.multioutput import MultiOutputRegressor
+import pickle
+
+from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
-import joblib
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error
 
-def engineer_features(df):
-    df = df.copy()
-    df['timestamp'] = pd.to_datetime(df['timestamp'])
-    
-    # Time-based cyclic features
-    df['hour'] = df['timestamp'].dt.hour
-    df['day_of_week'] = df['timestamp'].dt.dayofweek
-    df['hour_sin'] = np.sin(2 * np.pi * df['hour']/24)
-    df['hour_cos'] = np.cos(2 * np.pi * df['hour']/24)
-    
-    # Lagged data (t-1, t-3, t-6)
-    for lag in [1, 3, 6]:
-        df[f'aqi_lag_{lag}'] = df['aqi'].shift(lag)
-    
-    # Weather interaction
-    df['ventilation_index'] = df['wind_speed'] * df['temp']
-    
-    return df.dropna()
 
-def train_and_export(data_path):
-    df = pd.read_csv(data_path)
-    df = engineer_features(df)
-    
-    # Setup targets: Predicting next 24 hours of AQI
-    target_cols = []
-    for i in range(1, 25):
-        col = f'target_t{i}'
-        df[col] = df['aqi'].shift(-i)
-        target_cols.append(col)
-    
-    df = df.dropna()
-    
-    X = df.drop(columns=['timestamp'] + target_cols)
-    y = df[target_cols]
-    
-    # Scaling is crucial for stable gradients
-    scaler = StandardScaler()
-    X_scaled = scaler.fit_transform(X)
-    
-    model = MultiOutputRegressor(
-        xgb.XGBRegressor(objective='reg:squarederror', n_estimators=150)
-    )
-    
-    model.fit(X_scaled, y)
-    
-    joblib.dump(model, 'aqi_model.pkl')
-    joblib.dump(X.columns.tolist(), 'features.pkl')
-    joblib.dump(scaler, 'scaler.pkl')
+# Load dataset
+df = pd.read_csv("../dataset/data.csv", encoding="latin1", low_memory=False)
 
-if __name__ == "__main__":
-    print("Starting training pipeline...")
-    # train_and_export('your_data.csv')
+print("Initial rows:", len(df))
+
+
+# Fix column names
+df.columns = df.columns.str.lower().str.strip()
+
+
+# Rename columns if necessary
+rename_map = {
+    "rspm": "pm10",
+    "spm": "spm",
+    "no2": "no2",
+    "so2": "so2",
+    "pm2_5": "pm25"
+}
+
+df = df.rename(columns=rename_map)
+
+
+# Keep only required columns
+features = ["pm10", "spm", "no2", "so2"]
+
+df = df[features].copy()
+
+
+# Convert to numeric
+for col in features:
+    df[col] = pd.to_numeric(df[col], errors="coerce")
+
+
+# Drop missing values
+df = df.dropna()
+
+print("Rows after cleaning:", len(df))
+
+
+# Create AQI approximation
+df["AQI"] = (
+    0.4 * df["pm10"] +
+    0.2 * df["spm"] +
+    0.2 * df["no2"] +
+    0.2 * df["so2"]
+)
+
+
+X = df[features]
+y = df["AQI"]
+
+
+# Train-test split
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42
+)
+
+
+# Scale features
+scaler = StandardScaler()
+
+X_train_scaled = scaler.fit_transform(X_train)
+X_test_scaled = scaler.transform(X_test)
+
+
+# Train model
+model = RandomForestRegressor(
+    n_estimators=300,
+    max_depth=12,
+    random_state=42
+)
+
+model.fit(X_train_scaled, y_train)
+
+
+# Evaluate
+preds = model.predict(X_test_scaled)
+
+print("MAE:", mean_absolute_error(y_test, preds))
+
+
+# Save artifacts
+pickle.dump(model, open("aqi_model.pkl", "wb"))
+pickle.dump(scaler, open("scaler.pkl", "wb"))
+pickle.dump(features, open("feature.pkl", "wb"))
+
+print("Model training complete")

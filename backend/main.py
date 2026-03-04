@@ -1,44 +1,125 @@
-from fastapi import FastAPI, HTTPException
-import joblib
-import pandas as pd
+import grpc
+from concurrent import futures
+import pickle
+import time
 import numpy as np
+import random
 
-app = FastAPI(title="AQI Prediction Engine")
+import service_pb2
+import service_pb2_grpc
 
-# Load pre-trained components
+
+PORT = 50051
+
+
+# Load model
 try:
-    model = joblib.load('aqi_model.pkl')
-    feature_schema = joblib.load('features.pkl')
-except:
-    model = None # Fallback for initial setup
 
-@app.post("/predict")
-async def get_prediction(payload: dict):
-    """
-    Expects current_data: {aqi, temp, wind_speed, humidity, hour}
-    """
-    if not model:
-        # Fallback: Simple persistence logic if model isn't trained yet
-        base_aqi = payload['current_data']['aqi']
-        forecast = [max(0, base_aqi + np.random.randint(-20, 20)) for _ in range(24)]
-        return {"status": "mock_success", "forecast": forecast}
+    model = pickle.load(open("aqi_model.pkl","rb"))
+    scaler = pickle.load(open("scaler.pkl","rb"))
+    features = pickle.load(open("feature.pkl","rb"))
+
+    MODEL_READY = True
+
+    print("Model loaded successfully")
+
+except Exception as e:
+
+    MODEL_READY = False
+
+    print("Model loading failed:", e)
+
+
+# Simulated pollution data (replace with API later)
+def get_pollution_data():
+
+    pm10 = random.uniform(120, 200)
+    spm = random.uniform(150, 250)
+    no2 = random.uniform(20, 60)
+    so2 = random.uniform(10, 40)
+
+    return [pm10, spm, no2, so2]
+
+# Generate 24 hour forecast
+def generate_forecast():
+
+    forecast = []
+
+    for hour in range(24):
+
+        pollution = get_pollution_data()
+
+        X = np.array([pollution])
+
+        X_scaled = scaler.transform(X)
+
+        pred = model.predict(X_scaled)[0]
+
+        forecast.append(float(pred))
+
+    return forecast
+
+
+class AQIPredictor(service_pb2_grpc.AQIPredictorServicer):
+
+    def GetForecast(self, request, context):
+
+        try:
+
+            if MODEL_READY:
+
+                forecast = generate_forecast()
+
+                reasoning = "AQI predicted using real CPCB dataset model"
+
+                status = "OK"
+
+            else:
+
+                forecast = [100 + i for i in range(24)]
+
+                reasoning = "Mock forecast"
+
+                status = "MODEL_MISSING"
+
+        except Exception as e:
+
+            forecast = [0]*24
+            reasoning = "Prediction error"
+            status = str(e)
+
+        return service_pb2.PredictionResponse(
+            location_name="Predicted AQI",
+            forecast=forecast,
+            reasoning=reasoning,
+            status=status
+        )
+
+
+def serve():
+
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
+
+    service_pb2_grpc.add_AQIPredictorServicer_to_server(
+        AQIPredictor(),
+        server
+    )
+
+    server.add_insecure_port(f"[::]:{PORT}")
+
+    server.start()
+
+    print("AQI Server running on port", PORT)
 
     try:
-        input_df = pd.DataFrame([payload['current_data']])
-        
-        # Add cyclic features
-        input_df['day_sin'] = np.sin(2 * np.pi * input_df['hour']/24)
-        input_df['day_cos'] = np.cos(2 * np.pi * input_df['hour']/24)
-        input_df['ventilation_index'] = input_df['wind_speed'] * input_df['temp']
 
-        # Ensure feature alignment
-        for col in feature_schema:
-            if col not in input_df.columns: input_df[col] = 0
-        
-        prediction = model.predict(input_df[feature_schema])[0]
-        return {
-            "status": "success",
-            "forecast": prediction.tolist()
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        while True:
+            time.sleep(86400)
+
+    except KeyboardInterrupt:
+        server.stop(0)
+
+
+if __name__ == "__main__":
+
+    serve()
